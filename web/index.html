@@ -13,7 +13,7 @@
       document.documentElement.classList.toggle("dark", !!dark);
     })();
   </script>
-  <link rel="stylesheet" href="css/style.css?v=1.6.1.6">
+  <link rel="stylesheet" href="css/style.css?v=1.6.1.7">
 </head>
 <body>
 
@@ -352,21 +352,17 @@
           <span class="step-badge">1</span>
           <span class="title-text">选择图片</span>
         </div>
-        <div class="card-desc">支持 JPG、PNG、WEBP 等常见格式，超过 2000 万像素或单边超 6000 像素会自动等比缩小</div>
-        <label class="meta-toggle" id="wrap-chaos-noscale">
-          <input type="checkbox" id="chk-chaos-noscale">
-          <span class="meta-toggle-text"><span class="warn-badge">!</span>不缩小（按原图尺寸处理）：超大图会占用大量内存，可能导致浏览器卡顿甚至崩溃，请谨慎选择</span>
-        </label>
+        <div class="card-desc">支持 JPG、PNG、WEBP 等常见格式。解混淆需要保持混淆图的尺寸，请勿裁剪或缩放。</div>
         <div class="upload-box" id="box-chaos-upload">
           <input type="file" id="input-chaos-image" accept="image/*" multiple style="display: none;">
           <div class="upload-icon">🌀</div>
           <div class="upload-text">点击或拖拽图片到这里（可多选）</div>
           <div class="upload-hint">一次可选多张、分多次导入累积；处理全程在本地浏览器完成，不上传任何服务器</div>
         </div>
-          <div id="chaos-file-list" class="merge-file-list"></div>
-          <div class="action-row" id="chaos-file-actions" style="display: none;">
-            <button id="btn-chaos-clear-files" class="btn-outline" style="flex: 1;">🧹 全部移除</button>
-          </div>
+        <div id="chaos-file-list" class="merge-file-list"></div>
+        <div class="action-row" id="chaos-file-actions" style="display: none;">
+          <button id="btn-chaos-clear-files" class="btn-outline" style="flex: 1;">🧹 全部移除</button>
+        </div>
         <div id="badge-chaos-info" class="file-info-badge"></div>
       </div>
 
@@ -377,6 +373,18 @@
           <button class="segmented-btn" data-mode="enc">混淆</button>
           <button class="segmented-btn active" data-mode="dec">解混淆</button>
         </div>
+        <div class="ew-slider-row">
+          <span class="ew-slider-label">输出</span>
+          <div class="segmented merge-radius-mode" id="chaos-format-group" role="group" aria-label="输出格式">
+            <button class="segmented-btn active" data-fmt="png" aria-pressed="true">PNG 无损</button>
+            <button class="segmented-btn" data-fmt="jpeg" aria-pressed="false">JPG 最高质量</button>
+          </div>
+        </div>
+        <div class="card-desc" style="margin-top: 8px;">混淆和解混淆都选 PNG 可避免重复压缩，文件较大。JPG 仍有损，且不保留透明度。</div>
+        <label class="meta-toggle" id="wrap-chaos-downscale" style="display: none;">
+          <input type="checkbox" id="chk-chaos-downscale">
+          <span class="meta-toggle-text">大图省内存（混淆前将超过 2000 万像素或单边超 6000 像素的图片等比缩小，无法恢复原尺寸细节）</span>
+        </label>
         <div class="action-row">
           <button id="btn-chaos-run" class="btn-primary-large" style="margin-top: 0;">🌀 立即处理</button>
         </div>
@@ -1608,12 +1616,12 @@
 <!-- 依赖脚本 -->
 <script src="js/ApngCodec.js"></script>
 <script src="js/GifReader.js"></script>
-<script src="js/ImageChaos.js"></script>
+<script src="js/ImageChaos.js?v=1.6.1.7"></script>
 <script src="js/WebGIFEncoder.js"></script>
 <script src="js/MiniZlib.js"></script>
 <script src="js/default_cover.js"></script>
 <script src="js/ew_watermarks.js"></script>
-<script src="js/app.js?v=1.6.1.6"></script>
+<script src="js/app.js?v=1.6.1.7"></script>
 
 </body>
 </html>

@@ -16,31 +16,34 @@
   var MAX_SIDE = 6e3;
 
   /**
-   * 生成 w x h 画布上的 Gilbert 曲线坐标序列。
-   * 直接移植自公开的 Gilbert 曲线实现，返回 [x, y] 数组。
+   * 保留原有坐标接口。实际处理直接写入紧凑索引表，不为每个像素分配数组。
    */
   function gilbertCurve(w, h) {
     var coords = [];
-    if (w >= h) {
-      walk(0, 0, w, 0, 0, h, coords);
-    } else {
-      walk(0, 0, 0, h, w, 0, coords);
-    }
+    visitCurve(w, h, function (x, y) { coords.push([x, y]); });
     return coords;
   }
 
-  function walk(x, y, ax, ay, bx, by, out) {
+  function visitCurve(w, h, emit) {
+    if (w >= h) {
+      walk(0, 0, w, 0, 0, h, emit);
+    } else {
+      walk(0, 0, 0, h, w, 0, emit);
+    }
+  }
+
+  function walk(x, y, ax, ay, bx, by, emit) {
     var w = Math.abs(ax + ay);
     var h = Math.abs(bx + by);
     var dax = Math.sign(ax), day = Math.sign(ay);
     var dbx = Math.sign(bx), dby = Math.sign(by);
 
     if (h === 1) {
-      for (var i = 0; i < w; i++) { out.push([x, y]); x += dax; y += day; }
+      for (var i = 0; i < w; i++) { emit(x, y); x += dax; y += day; }
       return;
     }
     if (w === 1) {
-      for (var j = 0; j < h; j++) { out.push([x, y]); x += dbx; y += dby; }
+      for (var j = 0; j < h; j++) { emit(x, y); x += dbx; y += dby; }
       return;
     }
 
@@ -51,59 +54,51 @@
 
     if (2 * w > 3 * h) {
       if ((w2 % 2) && w > 2) { ax2 += dax; ay2 += day; }
-      walk(x, y, ax2, ay2, bx, by, out);
-      walk(x + ax2, y + ay2, ax - ax2, ay - ay2, bx, by, out);
+      walk(x, y, ax2, ay2, bx, by, emit);
+      walk(x + ax2, y + ay2, ax - ax2, ay - ay2, bx, by, emit);
     } else {
       if ((h2 % 2) && h > 2) { bx2 += dbx; by2 += dby; }
-      walk(x, y, bx2, by2, ax2, ay2, out);
-      walk(x + bx2, y + by2, ax, ay, bx - bx2, by - by2, out);
+      walk(x, y, bx2, by2, ax2, ay2, emit);
+      walk(x + bx2, y + by2, ax, ay, bx - bx2, by - by2, emit);
       walk(x + (ax - dax) + (bx2 - dbx), y + (ay - day) + (by2 - dby),
-           -bx2, -by2, -(ax - ax2), -(ay - ay2), out);
+           -bx2, -by2, -(ax - ax2), -(ay - ay2), emit);
     }
   }
 
   /**
-   * 对 canvas 做一次混淆或解混淆，返回新的 canvas。
+   * 对 canvas 做一次混淆或解混淆，默认返回新的 canvas。
    * @param {HTMLCanvasElement} srcCanvas 源画布
    * @param {"enc"|"dec"} mode enc=混淆 dec=解混淆
+   * @param {boolean} [inPlace] 批处理可复用临时画布，减少大图内存占用
    */
-  function transform(srcCanvas, mode) {
+  function transform(srcCanvas, mode, inPlace) {
     var w = srcCanvas.width;
     var h = srcCanvas.height;
     if (!w || !h) throw new Error("图片尺寸无效");
 
     var srcCtx = srcCanvas.getContext("2d", { willReadFrequently: true });
     var srcData = srcCtx.getImageData(0, 0, w, h);
-    var dstCanvas = document.createElement("canvas");
-    dstCanvas.width = w;
-    dstCanvas.height = h;
+    var dstCanvas = inPlace ? srcCanvas : document.createElement("canvas");
+    if (!inPlace) {
+      dstCanvas.width = w;
+      dstCanvas.height = h;
+    }
     var dstCtx = dstCanvas.getContext("2d", { willReadFrequently: true });
     var dstData = dstCtx.createImageData(w, h);
 
-    var curve = gilbertCurve(w, h);
     var n = w * h;
-    var src = srcData.data;
-    var dst = dstData.data;
+    var curve = new Uint32Array(n);
+    var cursor = 0;
+    visitCurve(w, h, function (x, y) { curve[cursor++] = x + y * w; });
 
-    // 用一个与曲线长度互质的偏移量错位，避免极坐标处出现规律条纹
+    // 每次复制完整的 RGBA 四字节，沿用旧版的曲线顺序和黄金比例偏移。
+    var src = new Uint32Array(srcData.data.buffer, srcData.data.byteOffset, n);
+    var dst = new Uint32Array(dstData.data.buffer, dstData.data.byteOffset, n);
     var offset = Math.round(((Math.sqrt(5) - 1) / 2) * n);
-
-    for (var i = 0; i < n; i++) {
-      var from = curve[i];
-      var to = curve[(i + offset) % n];
-      var srcIdx = 4 * (from[0] + from[1] * w);
-      var dstIdx = 4 * (to[0] + to[1] * w);
-      if (mode === "enc") {
-        dst[dstIdx] = src[srcIdx];
-        dst[dstIdx + 1] = src[srcIdx + 1];
-        dst[dstIdx + 2] = src[srcIdx + 2];
-        dst[dstIdx + 3] = src[srcIdx + 3];
-      } else {
-        dst[srcIdx] = src[dstIdx];
-        dst[srcIdx + 1] = src[dstIdx + 1];
-        dst[srcIdx + 2] = src[dstIdx + 2];
-        dst[srcIdx + 3] = src[dstIdx + 3];
-      }
+    if (mode === "dec") offset = n - offset;
+    for (var i = 0, k = offset % n; i < n; i++) {
+      dst[curve[k]] = src[curve[i]];
+      if (++k === n) k = 0;
     }
 
     dstCtx.putImageData(dstData, 0, 0);
@@ -136,7 +131,12 @@
     canvas.width = cw;
     canvas.height = ch;
     var ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(source, 0, 0, cw, ch);
+    if (cw === w && ch === h) {
+      ctx.drawImage(source, 0, 0);
+    } else {
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, cw, ch);
+    }
     return canvas;
   }
 

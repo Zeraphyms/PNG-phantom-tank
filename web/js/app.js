@@ -1015,63 +1015,44 @@ document.addEventListener("DOMContentLoaded", () => {
 
     document.getElementById("btn-download-split").addEventListener("click", () => downloadAll(lastSplitResults));
 
-    // 6.6 图片混沌功能
+    // 6.6 图片混淆
     const boxChaos = document.getElementById("box-chaos-upload");
     const inputChaos = document.getElementById("input-chaos-image");
+    const chkChaosDownscale = document.getElementById("chk-chaos-downscale");
+    const chaosRunBtn = document.getElementById("btn-chaos-run");
 
-    let chaosMode = "dec";   // 默认解混淆（最常用的场景是还原被混淆的图）
-    let chaosNoScale = false;   // 是否按原图尺寸处理（不缩小）
+    let chaosMode = "dec";
+    let chaosFormat = "png";
     let chaosBatchFiles = [];   // 已选文件列表（导入累积，统一批量处理）
     let chaosBatchResults = []; // 多图批量处理结果 {blob, filename, url, name}
 
-    // 图片 → 规范化 canvas（按"不缩小"开关决定是否压缩尺寸），失败抛错
-    async function chaosFileToCanvas(file) {
-        const img = await loadImage(URL.createObjectURL(file));
-        if (chaosNoScale) {
-            const w0 = img.naturalWidth || img.width;
-            const h0 = img.naturalHeight || img.height;
-            if (!w0 || !h0) throw new Error("图片尺寸无效");
-            const c = document.createElement("canvas");
-            c.width = w0;
-            c.height = h0;
-            c.getContext("2d", { willReadFrequently: true }).drawImage(img, 0, 0, w0, h0);
-            return c;
+    async function processChaosFile(file, mode, format, downscale) {
+        const url = URL.createObjectURL(file);
+        let canvas;
+        try {
+            const img = await loadImage(url);
+            const w = img.naturalWidth, h = img.naturalHeight;
+            // 解混淆依赖混淆时的精确宽高。任何预缩放都会改变整条曲线。
+            const shrink = mode === "enc" && downscale;
+            if (!shrink && w * h > ImageChaos.MAX_PIXELS) {
+                const ok = confirm(`图片为 ${w} × ${h}，原尺寸处理会占用大量内存，可能导致页面崩溃。继续处理吗？取消将跳过该图。`);
+                if (!ok) return null;
+            }
+            canvas = shrink ? ImageChaos.toCanvas(img) : ImageChaos.toCanvas(img, Infinity, Infinity);
+            ImageChaos.transform(canvas, mode, true);
+            const blob = await new Promise((resolve, reject) => {
+                canvas.toBlob(b => b ? resolve(b) : reject(new Error("导出结果失败")),
+                    `image/${format}`, 1);
+            });
+            return { blob, resized: canvas.width !== w || canvas.height !== h };
+        } finally {
+            URL.revokeObjectURL(url);
+            if (canvas) canvas.width = 0;
         }
-        return ImageChaos.toCanvas(img);
     }
-
-    const chkChaosNoScale = document.getElementById("chk-chaos-noscale");
-    chkChaosNoScale.addEventListener("change", () => {
-        if (chkChaosNoScale.checked) {
-            const ok = confirm(
-                "不缩小（按原图尺寸处理）提示：\n\n"
-                + "• 超大图会占用大量内存，处理过程中浏览器可能卡顿，甚至因内存不足而崩溃；\n"
-                + "• 手机端或内存较小的设备风险更高，可能导致页面被迫刷新、处理结果丢失；\n"
-                + "• 若你的图片非常大，建议保持默认（自动等比缩小）以获得更稳定的体验。\n\n"
-                + "确定要继续启用“不缩小”吗？"
-            );
-            if (!ok) { chkChaosNoScale.checked = false; chaosNoScale = false; return; }
-            chaosNoScale = true;
-        } else {
-            chaosNoScale = false;
-        }
-    });
 
     boxChaos.addEventListener("click", () => inputChaos.click());
     enableDropUpload(boxChaos, inputChaos);
-
-    // 单图 / 多图模式切换
-    function resetChaosUploadBox() {
-        const preview = document.getElementById("img-chaos-preview");
-        preview.removeAttribute("src");
-        preview.style.display = "none";
-        boxChaos.querySelector(".upload-icon").style.display = "";
-        boxChaos.querySelector(".upload-text").style.display = "";
-        boxChaos.querySelector(".upload-hint").style.display = "";
-        const badge = document.getElementById("badge-chaos-info");
-        badge.style.display = "none";
-        badge.textContent = "";
-    }
 
     function clearChaosBatchResults() {
         chaosBatchResults.forEach(r => { if (r.url) URL.revokeObjectURL(r.url); });
@@ -1080,8 +1061,6 @@ document.addEventListener("DOMContentLoaded", () => {
         document.getElementById("txt-chaos-batch-summary").textContent = "";
         document.getElementById("card-chaos-batch").style.display = "none";
     }
-
-;
 
     // 多图模式：渲染已选文件列表（通用列表模板）+ 更新徽标
     function refreshChaosBatchList() {
@@ -1104,7 +1083,9 @@ document.addEventListener("DOMContentLoaded", () => {
         refreshChaosBatchList();
     });
 
-    inputChaos.addEventListener("change", async (e) => {
+    inputChaos.addEventListener("change", (e) => {
+        // 拖放会手动触发 change，即使文件选择框已禁用也不能改动正在处理的队列。
+        if (inputChaos.disabled) { inputChaos.value = ""; return; }
         if (!e.target.files || e.target.files.length === 0) return;
 
         // 批量模式：导入累积追加（多次导入累加，不清空上一轮），同名同大小自动去重
@@ -1137,54 +1118,66 @@ document.addEventListener("DOMContentLoaded", () => {
             document.querySelectorAll("#chaos-mode-group .segmented-btn").forEach(b => b.classList.remove("active"));
             btn.classList.add("active");
             chaosMode = btn.getAttribute("data-mode");
+            document.getElementById("wrap-chaos-downscale").style.display = chaosMode === "enc" ? "" : "none";
             refreshChaosActionState();
         });
     });
 
-    function runChaos(canvas) {
-        return ImageChaos.transform(canvas, chaosMode);
-    }
+    const chaosFormatBtns = document.querySelectorAll("#chaos-format-group .segmented-btn");
+    chaosFormatBtns.forEach(btn => {
+        btn.addEventListener("click", () => {
+            chaosFormat = btn.dataset.fmt;
+            chaosFormatBtns.forEach(b => {
+                b.classList.toggle("active", b === btn);
+                b.setAttribute("aria-pressed", String(b === btn));
+            });
+        });
+    });
 
     function refreshChaosActionState() {
         const label = chaosMode === "enc" ? "混淆" : "解混淆";
-        document.getElementById("btn-chaos-run").textContent = `🌀 立即${label}`;
+        chaosRunBtn.textContent = `🌀 立即${label}`;
     }
 
-    document.getElementById("btn-chaos-run").addEventListener("click", () => {
-        // 批量处理：逐张转 canvas → 统一混淆/解混淆 → 网格展示
-        if (!chaosBatchFiles || chaosBatchFiles.length === 0) {
+    chaosRunBtn.addEventListener("click", async () => {
+        if (chaosBatchFiles.length === 0) {
             alert("请先选择要处理的图片");
             return;
         }
-        runChaosBatch();
+        const controls = document.querySelectorAll("#page-chaos button, #page-chaos input");
+        controls.forEach(el => { el.disabled = true; });
+        try {
+            await runChaosBatch(chaosMode, chaosFormat, chkChaosDownscale.checked);
+        } finally {
+            controls.forEach(el => { el.disabled = false; });
+            refreshChaosActionState();
+        }
     });
 
     refreshChaosActionState();
 
     // 多图批量处理：逐张加载 → 混淆/解混淆 → 打包结果网格
-    async function runChaosBatch() {
-        const btn = document.getElementById("btn-chaos-run");
-        const label = chaosMode === "enc" ? "混淆" : "解混淆";
-        btn.disabled = true;
-        btn.textContent = `⏳ 正在批量${label}中...`;
+    async function runChaosBatch(mode, format, downscale) {
+        const label = mode === "enc" ? "混淆" : "解混淆";
+        chaosRunBtn.textContent = `⏳ 正在批量${label}中...`;
 
         clearChaosBatchResults();
         const timeBase = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-        let failCount = 0;
+        let failCount = 0, skipped = 0, resized = 0;
 
         // 串行处理避免多张大图同时解码撑爆内存；每张之间让出主线程刷新进度
         for (let i = 0; i < chaosBatchFiles.length; i++) {
             const file = chaosBatchFiles[i];
-            btn.textContent = `⏳ 正在${label} (${i + 1}/${chaosBatchFiles.length})...`;
+            chaosRunBtn.textContent = `⏳ 正在${label} (${i + 1}/${chaosBatchFiles.length})...`;
             await new Promise(r => setTimeout(r, 0));
             try {
-                const canvas = await chaosFileToCanvas(file);
-                const resultCanvas = ImageChaos.transform(canvas, chaosMode);
-                const blob = await new Promise((res, rej) => {
-                    resultCanvas.toBlob(b => b ? res(b) : rej(new Error("导出结果失败")), "image/jpeg", 0.95);
-                });
+                const result = await processChaosFile(file, mode, format, downscale);
+                if (!result) { skipped++; continue; }
+                if (result.resized) resized++;
+                const { blob } = result;
+                const ext = blob.type === "image/jpeg" ? "jpg" : "png";
                 const baseName = (file.name || "image").replace(/\.[^.]+$/, "");
-                const filename = `${String(i + 1).padStart(3, "0")}_${baseName}_chaos_${timeBase}.jpg`;
+                const filename = `${String(i + 1).padStart(3, "0")}_${baseName}_chaos_${timeBase}.${ext}`;
                 chaosBatchResults.push({ blob, filename, url: URL.createObjectURL(blob), name: file.name });
             } catch (err) {
                 failCount++;
@@ -1193,9 +1186,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         if (chaosBatchResults.length === 0) {
-            alert(`批量${label}失败：没有一张图片处理成功`);
-            btn.disabled = false;
-            refreshChaosActionState();
+            if (failCount) alert(`批量${label}失败，请检查图片格式、尺寸和设备可用内存。`);
             return;
         }
 
@@ -1205,8 +1196,15 @@ document.addEventListener("DOMContentLoaded", () => {
         chaosBatchResults.forEach((item) => {
             const el = document.createElement("div");
             el.className = "split-frame-item";
-            el.innerHTML = `<img src="${item.url}" alt="result" class="zoomable"><div class="split-frame-label">${item.name || item.filename}</div>`;
-            el.querySelector("img").addEventListener("click", () => {
+            const img = document.createElement("img");
+            img.src = item.url;
+            img.alt = `${label}结果`;
+            img.className = "zoomable";
+            const caption = document.createElement("div");
+            caption.className = "split-frame-label";
+            caption.textContent = item.name || item.filename;
+            el.append(img, caption);
+            img.addEventListener("click", () => {
                 const list = chaosBatchResults
                     .filter(r => r && r.url)
                     .map(r => ({ url: r.url, label: r.filename || "" }));
@@ -1218,17 +1216,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const title = document.getElementById("txt-chaos-batch-title");
         const summary = document.getElementById("txt-chaos-batch-summary");
-        if (failCount === 0) {
-            title.textContent = `🌀 多图批量${label}完成 (共 ${chaosBatchResults.length} 张)`;
-            summary.textContent = `成功处理 ${chaosBatchResults.length} 张图片，可一键全部保存！`;
-        } else {
-            title.textContent = `🌀 多图批量${label}完成 (成功 ${chaosBatchResults.length} 张，失败 ${failCount} 张)`;
-            summary.textContent = `成功 ${chaosBatchResults.length} 张，失败 ${failCount} 张（已跳过问题图片）`;
-        }
+        title.textContent = `🌀 ${label}完成（共 ${chaosBatchResults.length} 张）`;
+        const formats = new Set(chaosBatchResults.map(r => r.blob.type === "image/jpeg" ? "JPG" : "PNG"));
+        const details = [Array.from(formats).join(" / "), resized ? `${resized} 张已缩小` : "原尺寸"];
+        if (skipped) details.push(`已跳过 ${skipped} 张`);
+        if (failCount) details.push(`失败 ${failCount} 张`);
+        summary.textContent = details.join(" · ");
         document.getElementById("card-chaos-batch").style.display = "block";
-
-        btn.disabled = false;
-        refreshChaosActionState();
     }
 
     // 多图批量结果一键保存
