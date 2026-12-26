@@ -1071,6 +1071,98 @@ document.addEventListener("DOMContentLoaded", () => {
     let chaosBatchFiles = [];   // 已选文件列表（导入累积，统一批量处理）
     let chaosBatchResults = []; // 多图批量处理结果 {blob, filename, url, name}
 
+    function canvasPngBlob(canvas) {
+        return new Promise((resolve, reject) => {
+            canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("导出结果失败")), "image/png");
+        });
+    }
+
+    async function opaqueCanvasToRgbPngBlob(canvas) {
+        if (!window.CompressionStream) return canvasPngBlob(canvas);
+
+        const width = canvas.width;
+        const height = canvas.height;
+        const rgba = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data;
+        for (let alphaIndex = 3; alphaIndex < rgba.length; alphaIndex += 4) {
+            if (rgba[alphaIndex] !== 255) return canvasPngBlob(canvas);
+        }
+
+        const rowBytes = width * 3;
+        const rgbRows = new Uint8Array(height * rowBytes);
+        let sourceIndex = 0;
+        let outputIndex = 0;
+        for (let pixelIndex = 0; pixelIndex < width * height; pixelIndex++) {
+            rgbRows[outputIndex++] = rgba[sourceIndex++];
+            rgbRows[outputIndex++] = rgba[sourceIndex++];
+            rgbRows[outputIndex++] = rgba[sourceIndex++];
+            sourceIndex++;
+        }
+
+        const filteredRows = new Uint8Array(height * (rowBytes + 1));
+        const candidate = new Uint8Array(rowBytes);
+        const bestRow = new Uint8Array(rowBytes);
+        const paeth = (left, above, upperLeft) => {
+            const estimate = left + above - upperLeft;
+            const leftDistance = Math.abs(estimate - left);
+            const aboveDistance = Math.abs(estimate - above);
+            const cornerDistance = Math.abs(estimate - upperLeft);
+            return leftDistance <= aboveDistance && leftDistance <= cornerDistance
+                ? left
+                : aboveDistance <= cornerDistance ? above : upperLeft;
+        };
+
+        for (let y = 0; y < height; y++) {
+            const rowStart = y * rowBytes;
+            const previousStart = rowStart - rowBytes;
+            let bestScore = Infinity;
+            let bestType = 0;
+
+            for (let type = 0; type <= 4; type++) {
+                let score = 0;
+                for (let i = 0; i < rowBytes; i++) {
+                    const value = rgbRows[rowStart + i];
+                    const left = i >= 3 ? rgbRows[rowStart + i - 3] : 0;
+                    const above = y > 0 ? rgbRows[previousStart + i] : 0;
+                    const upperLeft = y > 0 && i >= 3 ? rgbRows[previousStart + i - 3] : 0;
+                    let predictor = 0;
+                    if (type === 1) predictor = left;
+                    else if (type === 2) predictor = above;
+                    else if (type === 3) predictor = Math.floor((left + above) / 2);
+                    else if (type === 4) predictor = paeth(left, above, upperLeft);
+                    const filtered = (value - predictor) & 0xFF;
+                    candidate[i] = filtered;
+                    score += filtered < 128 ? filtered : 256 - filtered;
+                }
+
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestType = type;
+                    bestRow.set(candidate);
+                }
+            }
+
+            const filteredStart = y * (rowBytes + 1);
+            filteredRows[filteredStart] = bestType;
+            filteredRows.set(bestRow, filteredStart + 1);
+        }
+
+        const ihdr = new Uint8Array(13);
+        const ihdrView = new DataView(ihdr.buffer);
+        ihdrView.setUint32(0, width, false);
+        ihdrView.setUint32(4, height, false);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+
+        const compressed = await MiniZlib.deflate(filteredRows);
+        const pngBytes = ApngCodec.concatBuffers([
+            ApngCodec.PNG_SIG,
+            ApngCodec.chunkBytes("IHDR", ihdr),
+            ApngCodec.chunkBytes("IDAT", compressed),
+            ApngCodec.chunkBytes("IEND", new Uint8Array(0))
+        ]);
+        return new Blob([pngBytes], { type: "image/png" });
+    }
+
     async function processChaosFile(file, mode, format, downscale) {
         const url = URL.createObjectURL(file);
         let canvas;
@@ -1085,10 +1177,12 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             canvas = shrink ? ImageChaos.toCanvas(img) : ImageChaos.toCanvas(img, Infinity, Infinity);
             ImageChaos.transform(canvas, mode, true);
-            const blob = await new Promise((resolve, reject) => {
-                canvas.toBlob(b => b ? resolve(b) : reject(new Error("导出结果失败")),
-                    `image/${format}`, 1);
-            });
+            const blob = format === "png"
+                ? await opaqueCanvasToRgbPngBlob(canvas)
+                : await new Promise((resolve, reject) => {
+                    canvas.toBlob(b => b ? resolve(b) : reject(new Error("导出结果失败")),
+                        `image/${format}`, 1);
+                });
             return { blob, resized: canvas.width !== w || canvas.height !== h };
         } finally {
             URL.revokeObjectURL(url);
