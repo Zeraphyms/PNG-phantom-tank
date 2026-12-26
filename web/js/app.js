@@ -752,77 +752,116 @@ document.addEventListener("DOMContentLoaded", () => {
     boxRestore.addEventListener("click", () => inputRestore.click());
     enableDropUpload(boxRestore, inputRestore);
 
-    inputRestore.addEventListener("change", async (e) => {
-        if (e.target.files && e.target.files.length > 0) {
-            restoreFiles = Array.from(e.target.files);
-            const first = restoreFiles[0];
-            const url = URL.createObjectURL(first);
-            const preview = document.getElementById("img-restore-src-preview");
-            preview.src = url;
-            preview.style.display = "block";
-            boxRestore.querySelector(".upload-icon").style.display = "none";
-            boxRestore.querySelector(".upload-text").style.display = "none";
-            boxRestore.querySelector(".upload-hint").style.display = "none";
+    const restoreButton = document.getElementById("btn-do-restore");
+    const restoreLabel = restoreButton.textContent;
+    const restoreBadge = document.getElementById("badge-restore-info");
+    const restoreResult = document.getElementById("card-restore-result");
+    const twoFrameOption = document.getElementById("restore-two-frame-option");
+    const twoFramePng = document.getElementById("chk-restore-two-png");
 
-            const badge = document.getElementById("badge-restore-info");
-            badge.style.display = "block";
+    function inspectRestoreFile(buf) {
+        const info = ApngCodec.inspectDisguise(buf);
+        if (!info) return null;
+        const groups = ApngCodec.extractFrameGroups(info.chunks);
+        const count = ApngCodec.countHiddenFrames(groups);
+        const animated = info.meta.kind === "ANIMATED" || count >= 2;
+        return { info, groups, count, animated };
+    }
 
-            // 检测首张
-            const buf = new Uint8Array(await first.arrayBuffer());
-            const info = ApngCodec.inspectDisguise(buf);
-            if (info) {
-                const groups = ApngCodec.extractFrameGroups(info.chunks);
-                const realFrameCount = ApngCodec.countHiddenFrames(groups);
-                const isAnim = info.meta.kind === "ANIMATED" || realFrameCount >= 2;
-                let kindStr;
-                if (info.meta.kind === "ANIMATED" || isAnim) {
-                    kindStr = "动态隐写";
-                } else if (info.meta.kind === "STATIC") {
-                    kindStr = "静态隐写";
-                } else {
-                    kindStr = "标准隐藏帧";
+    function restoreAsGif(frame, asPng) {
+        return frame.animated && !(frame.count === 2 && asPng);
+    }
+
+    let restoreDescription = "";
+    function updateRestoreBadge() {
+        const format = twoFramePng.checked ? "PNG 图片" : "GIF 动图";
+        restoreBadge.textContent = twoFrameOption.hidden ? restoreDescription
+            : restoreDescription + (restoreFiles.length > 1 ? "，两帧图" : "，") + "将还原为 " + format;
+    }
+
+    twoFramePng.addEventListener("change", () => {
+        restoreResult.style.display = "none";
+        updateRestoreBadge();
+    });
+
+    inputRestore.addEventListener("change", async () => {
+        if (!inputRestore.files.length) return;
+        const files = Array.from(inputRestore.files);
+        restoreFiles = files;
+        twoFrameOption.hidden = true;
+        twoFramePng.checked = false;
+        twoFramePng.disabled = false;
+        restoreResult.style.display = "none";
+        restoreButton.textContent = restoreLabel;
+        restoreButton.disabled = true;
+
+        const preview = document.getElementById("img-restore-src-preview");
+        if (preview.src.startsWith("blob:")) URL.revokeObjectURL(preview.src);
+        preview.src = URL.createObjectURL(files[0]);
+        preview.style.display = "block";
+        boxRestore.querySelector(".upload-icon").style.display = "none";
+        boxRestore.querySelector(".upload-text").style.display = "none";
+        boxRestore.querySelector(".upload-hint").style.display = "none";
+        restoreBadge.style.display = "block";
+        restoreBadge.style.color = "var(--text-muted)";
+        restoreBadge.textContent = "正在识别隐藏帧…";
+        restoreDescription = `已选 ${files.length} 个文件准备提取`;
+
+        try {
+            for (const file of files) {
+                const buffer = await file.arrayBuffer();
+                if (files !== restoreFiles) return;
+                const frame = inspectRestoreFile(new Uint8Array(buffer));
+                if (!frame) continue;
+                if (files.length === 1) {
+                    const { info, count, animated } = frame;
+                    const kind = animated ? "动态隐写" : info.meta.kind === "STATIC" ? "静态隐写" : "标准隐藏帧";
+                    restoreDescription = `✔ 识别为伪装 APNG (${kind}, 隐藏${count}帧, 尺寸 ${info.width}x${info.height})`;
+                    if (count !== 2) restoreDescription += animated ? "，将还原为 GIF 动图" : "，将还原为 PNG 图片";
+                    restoreBadge.style.color = "#059669";
                 }
-                badge.textContent = `✔ 识别为伪装 APNG (${kindStr}, 隐藏${realFrameCount}帧, 尺寸 ${info.width}x${info.height}, 将还原为 ${isAnim ? "GIF 动图" : "PNG 图片"})`;
-                badge.style.color = "#059669";
-            } else {
-                badge.textContent = `已选 ${restoreFiles.length} 个文件准备提取`;
-                badge.style.color = "#475569";
+                if (frame.count === 2) {
+                    twoFrameOption.hidden = false;
+                    break;
+                }
             }
-            document.getElementById("card-restore-result").style.display = "none";
+            updateRestoreBadge();
+            restoreButton.disabled = false;
+        } catch (err) {
+            if (files === restoreFiles) restoreBadge.textContent = "无法读取图片，请重新选择";
         }
     });
 
-    document.getElementById("btn-do-restore").addEventListener("click", async () => {
+    restoreButton.addEventListener("click", async () => {
         if (!restoreFiles || restoreFiles.length === 0) {
             alert("请先选择收到的伪装图片文件");
             return;
         }
 
-        const btn = document.getElementById("btn-do-restore");
-        btn.disabled = true;
-        btn.textContent = "⏳ 正在提取还原中...";
+        const files = restoreFiles;
+        const asPng = twoFramePng.checked;
+        twoFramePng.disabled = true;
+        restoreButton.disabled = true;
+        restoreButton.textContent = "⏳ 正在提取还原中...";
 
         try {
             lastRestoredResults = [];
             const timeBase = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
 
-            for (let i = 0; i < restoreFiles.length; i++) {
-                const file = restoreFiles[i];
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
                 const buf = new Uint8Array(await file.arrayBuffer());
-                const info = ApngCodec.inspectDisguise(buf);
-                if (!info) continue;
-
-                const groups = ApngCodec.extractFrameGroups(info.chunks);
-                if (groups.length === 0) continue;
+                if (files !== restoreFiles) return;
+                const frame = inspectRestoreFile(buf);
+                if (!frame || frame.groups.length === 0) continue;
+                const { info, groups } = frame;
 
                 const ihdr = info.chunks.find(c => c.type === "IHDR").payload;
-                const realFrameCount = ApngCodec.countHiddenFrames(groups);
-                const isAnim = info.meta.kind === "ANIMATED" || realFrameCount >= 2;
 
                 let restoredBlob = null;
                 let format = "png";
 
-                if (isAnim) {
+                if (restoreAsGif(frame, asPng)) {
                     // 合成标准 GIF
                     const gifEncoder = new WebGIFEncoder();
                     gifEncoder.start();
@@ -856,7 +895,10 @@ document.addEventListener("DOMContentLoaded", () => {
                     format = "gif";
                 } else {
                     // 单帧 PNG
-                    const pngBytes = ApngCodec.frameGroupToPng(ihdr, groups[0]);
+                    const selectedFrame = frame.count === 2 && asPng
+                        ? groups.filter(group => !ApngCodec.isHeartbeatFrame(group))[1]
+                        : groups[0];
+                    const pngBytes = ApngCodec.frameGroupToPng(ihdr, selectedFrame);
                     restoredBlob = new Blob([pngBytes], { type: "image/png" });
                     format = "png";
                 }
@@ -878,9 +920,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     coverUrl = null;
                 }
 
-                lastRestoredResults.push({ blob: restoredBlob, filename, url, format, coverBlob, coverUrl, coverName: file.name });
-
                 const srcFp = await fileFingerprint(file);
+                if (files !== restoreFiles) return;
+                lastRestoredResults.push({ blob: restoredBlob, filename, url, format, coverBlob, coverUrl, coverName: file.name });
                 saveToHistory("restored", filename, restoredBlob, url, srcFp);
             }
 
@@ -890,7 +932,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             const firstRes = lastRestoredResults[0];
-            document.getElementById("card-restore-result").style.display = "block";
+            restoreResult.style.display = "block";
             document.getElementById("img-restored-preview").src = firstRes.url;
 
             // 伪装封面栏
@@ -913,10 +955,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 summary.textContent = `共成功提取 ${lastRestoredResults.length} 张真实图片/动图，可全部下载到本地！`;
             }
         } catch (err) {
-            alert("还原失败: " + err.message);
+            if (files === restoreFiles) alert("还原失败: " + err.message);
         } finally {
-            btn.disabled = false;
-            btn.textContent = "🔍 立即还原真实图片 / 动图";
+            if (files === restoreFiles) {
+                twoFramePng.disabled = false;
+                restoreButton.disabled = false;
+                restoreButton.textContent = restoreLabel;
+            }
         }
     });
 
