@@ -13,7 +13,7 @@
       document.documentElement.classList.toggle("dark", !!dark);
     })();
   </script>
-  <link rel="stylesheet" href="css/style.css?v=1.6.2.13">
+  <link rel="stylesheet" href="css/style.css?v=1.6.3.0">
 </head>
 <body>
 
@@ -26,7 +26,7 @@
       </button>
       <div class="app-head-center">
         <div class="app-title">APNG 伪装工具</div>
-        <div class="app-badge">Web v1.6.2</div>
+        <div class="app-badge">Web v1.6.3</div>
       </div>
       <div class="app-header-actions">
         <button id="btn-header-home" class="icon-btn" aria-label="回到主页" title="回到主页" hidden>
@@ -358,7 +358,7 @@
           <span class="step-badge">1</span>
           <span class="title-text">选择图片</span>
         </div>
-        <div class="card-desc">支持 JPG、PNG、WEBP 等常见格式。解混淆需要保持混淆图的尺寸，请勿裁剪或缩放。</div>
+        <div class="card-desc">支持 JPG、PNG、WEBP 等常见格式。V3 可尝试恢复缩放图，但缩放或有损压缩后无法保证无损；裁剪不支持。</div>
         <div class="upload-box" id="box-chaos-upload">
           <input type="file" id="input-chaos-image" accept="image/*" multiple style="display: none;">
           <div class="upload-icon">🌀</div>
@@ -373,8 +373,32 @@
       </div>
 
       <div class="card">
-        <div class="card-title"><span class="step-badge">2</span><span class="title-text">处理方式</span></div>
+        <div class="card-title">
+          <span class="step-badge">2</span><span class="title-text">处理方式</span>
+          <span class="title-actions">
+            <button id="btn-chaos-settings" class="icon-btn-sm" aria-label="混淆算法设置" aria-haspopup="true" aria-expanded="false" title="混淆算法设置">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+          </span>
+        </div>
         <div class="card-desc">混淆可叠加多次；若图片被混淆过，需要相同次数的解混淆才能还原</div>
+        <div id="chaos-settings-pop" class="cover-settings-pop chaos-settings-pop" hidden>
+          <div class="cover-settings-head">
+            <span class="cover-settings-title">混淆算法</span>
+            <button id="btn-chaos-settings-close" class="icon-btn-sm" aria-label="关闭" title="关闭">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <label class="chaos-algorithm-option">
+            <input type="radio" name="chaos-algorithm" id="chaos-algorithm-v3" value="v3">
+            <span><strong>V3 容错算法</strong><small>加入尺寸标记与冗余备份带，适合需要应对缩放的图片。</small></span>
+          </label>
+          <label class="chaos-algorithm-option">
+            <input type="radio" name="chaos-algorithm" id="chaos-algorithm-legacy" value="legacy">
+            <span><strong>旧版算法</strong><small>保持原有像素置换方式，旧版生成的图片仍可正常解混淆。</small></span>
+          </label>
+          <div class="chaos-settings-note">只影响新混淆图片；解混淆会自动识别 V3 标记，未识别时使用旧算法。</div>
+        </div>
         <div class="segmented" id="chaos-mode-group" role="group" aria-label="处理方式">
           <button class="segmented-btn" data-mode="enc">混淆</button>
           <button class="segmented-btn active" data-mode="dec">解混淆</button>
@@ -1622,12 +1646,12 @@
 <!-- 依赖脚本 -->
 <script src="js/ApngCodec.js"></script>
 <script src="js/GifReader.js"></script>
-<script src="js/ImageChaos.js?v=1.6.2.13"></script>
+<script src="js/ImageChaos.js?v=1.6.3.0"></script>
 <script src="js/WebGIFEncoder.js"></script>
 <script src="js/MiniZlib.js"></script>
 <script src="js/default_cover.js"></script>
 <script src="js/ew_watermarks.js"></script>
-<script src="js/app.js?v=1.6.2.13"></script>
+<script src="js/app.js?v=1.6.3.0"></script>
 
 </body>
 </html>

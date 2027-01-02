@@ -1002,6 +1002,54 @@ html.dark .cover-row {
   color: var(--text);
 }
 
+.chaos-settings-pop {
+  max-width: 520px;
+}
+
+.chaos-algorithm-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 2px;
+  cursor: pointer;
+}
+
+.chaos-algorithm-option + .chaos-algorithm-option {
+  border-top: 1px dashed var(--border);
+}
+
+.chaos-algorithm-option input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  flex: 0 0 auto;
+  accent-color: var(--primary);
+}
+
+.chaos-algorithm-option span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.chaos-algorithm-option strong {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.chaos-algorithm-option small,
+.chaos-settings-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.chaos-settings-note {
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+}
+
 /* 齿轮小按钮（标题栏） */
 .icon-btn-sm {
   display: inline-flex;

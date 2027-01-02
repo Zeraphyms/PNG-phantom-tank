@@ -65,6 +65,198 @@
     }
   }
 
+  function createPermutationMap(w, h) {
+    var total = w * h;
+    var curve = new Uint32Array(total);
+    var cursor = 0;
+    visitCurve(w, h, function (x, y) { curve[cursor++] = x + y * w; });
+    return {
+      width: w,
+      height: h,
+      total: total,
+      curve: curve,
+      offset: Math.round(((Math.sqrt(5) - 1) / 2) * total)
+    };
+  }
+
+  function permuteImageData(srcData, dstData, mode, map) {
+    var src = new Uint32Array(srcData.data.buffer, srcData.data.byteOffset, map.total);
+    var dst = new Uint32Array(dstData.data.buffer, dstData.data.byteOffset, map.total);
+    var curve = map.curve;
+    var offset = map.offset;
+    var total = map.total;
+
+    if (mode === "dec") {
+      for (var i = 0; i < total; i++) {
+        dst[curve[i]] = src[curve[(i + offset) % total]];
+      }
+    } else {
+      for (var j = 0; j < total; j++) {
+        dst[curve[(j + offset) % total]] = src[curve[j]];
+      }
+    }
+    return dstData;
+  }
+
+  function buildV3TailSources(map) {
+    var count = map.width * 32;
+    var tailStart = map.total - count;
+    var sources = new Uint32Array(count);
+    var found = 0;
+
+    for (var i = 0; i < map.total; i++) {
+      var dest = map.curve[(i + map.offset) % map.total];
+      if (dest >= tailStart) {
+        sources[dest - tailStart] = map.curve[i];
+        found++;
+      }
+    }
+    if (found !== count) throw new Error("V3 备份映射生成失败");
+    return sources;
+  }
+
+  function writeV3Marker(ctx, width, imageHeight) {
+    var totalHeight = imageHeight + 64;
+    var bits = width.toString(2).padStart(16, "0") + imageHeight.toString(2).padStart(16, "0");
+    var blocks = 34;
+
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, imageHeight + 32, width, 8);
+    for (var i = 0; i < blocks; i++) {
+      var x0 = Math.floor(i * width / blocks);
+      var x1 = Math.floor((i + 1) * width / blocks);
+      if (x1 <= x0) continue;
+      if (i === 0) ctx.fillStyle = "#ff0000";
+      else if (i === blocks - 1) ctx.fillStyle = "#0000ff";
+      else ctx.fillStyle = bits[i - 1] === "1" ? "#ffffff" : "#000000";
+      ctx.fillRect(x0, imageHeight + 40, x1 - x0, 24);
+    }
+    return totalHeight;
+  }
+
+  function readV3Dimensions(canvas) {
+    var width = canvas.width;
+    var height = canvas.height;
+    if (width < 34 || height < 65) return null;
+
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var row = ctx.getImageData(0, height - 2, width, 1).data;
+    var blockWidth = width / 34;
+    function sample(block) {
+      var x = Math.min(width - 1, Math.floor((block + 0.5) * blockWidth));
+      var index = x * 4;
+      return [row[index], row[index + 1], row[index + 2]];
+    }
+
+    var red = sample(0);
+    var blue = sample(33);
+    if (!(red[0] > red[1] + 40 && red[0] > red[2] + 40) ||
+        !(blue[2] > blue[0] + 40 && blue[2] > blue[1] + 40)) return null;
+
+    var bits = "";
+    for (var i = 1; i <= 32; i++) {
+      var rgb = sample(i);
+      bits += (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) > 127 ? "1" : "0";
+    }
+    var imageWidth = parseInt(bits.slice(0, 16), 2);
+    var imageHeight = parseInt(bits.slice(16), 2);
+    if (imageWidth < 34 || imageHeight < 1 || imageWidth > 65535 || imageHeight > 65535) return null;
+
+    var targetHeight = imageHeight + 64;
+    var targetPixels = imageWidth * targetHeight;
+    if (!Number.isSafeInteger(targetPixels) || targetPixels > 5e7) return null;
+    var inputAspect = width / height;
+    var targetAspect = imageWidth / targetHeight;
+    if (Math.abs(inputAspect / targetAspect - 1) > 0.12) return null;
+
+    return { width: imageWidth, imageHeight: imageHeight, targetHeight: targetHeight };
+  }
+
+  function encodeV3(srcCanvas) {
+    var width = srcCanvas.width;
+    var imageHeight = srcCanvas.height;
+    if (width < 34) {
+      return { canvas: transform(srcCanvas, "enc", false), isV3: false, legacyFallback: true };
+    }
+    if (imageHeight > 65535) throw new Error("图片高度超出 V3 标记范围");
+
+    var totalHeight = imageHeight + 64;
+    var canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = totalHeight;
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(srcCanvas, 0, 32);
+
+    var imageData = ctx.getImageData(0, 0, width, totalHeight);
+    var pixels = imageData.data;
+    for (var y = 0; y < 32; y++) {
+      for (var x = 0; x < width; x++) {
+        var top = (y * width + x) * 4;
+        var bottom = ((totalHeight - 32 + y) * width + x) * 4;
+        pixels[top] = pixels[top + 1] = pixels[top + 2] = 255;
+        pixels[top + 3] = 255;
+        pixels[bottom] = pixels[bottom + 1] = pixels[bottom + 2] = 255;
+        pixels[bottom + 3] = 255;
+      }
+    }
+
+    var map = createPermutationMap(width, totalHeight);
+    var tailSources = buildV3TailSources(map);
+    var source32 = new Uint32Array(pixels.buffer, pixels.byteOffset, map.total);
+    var backupStart = (imageHeight + 32) * width;
+    var backupPixels = new Uint32Array(tailSources.length);
+    for (var i = 0; i < tailSources.length; i++) {
+      backupPixels[i] = source32[tailSources[i]];
+    }
+    for (var j = 0; j < tailSources.length; j++) {
+      source32[backupStart + j] = backupPixels[j];
+    }
+
+    var shuffled = permuteImageData(imageData, ctx.createImageData(width, totalHeight), "enc", map);
+    ctx.putImageData(shuffled, 0, 0);
+    writeV3Marker(ctx, width, imageHeight);
+    return { canvas: canvas, isV3: true, resized: false };
+  }
+
+  function decodeV3(srcCanvas) {
+    var dimensions = readV3Dimensions(srcCanvas);
+    if (!dimensions) {
+      return { canvas: transform(srcCanvas, "dec", false), isV3: false, resized: false };
+    }
+
+    var width = dimensions.width;
+    var totalHeight = dimensions.targetHeight;
+    var imageHeight = dimensions.imageHeight;
+    var resized = srcCanvas.width !== width || srcCanvas.height !== totalHeight;
+    var work = document.createElement("canvas");
+    work.width = width;
+    work.height = totalHeight;
+    var ctx = work.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(srcCanvas, 0, 0, width, totalHeight);
+
+    var imageData = ctx.getImageData(0, 0, width, totalHeight);
+    var map = createPermutationMap(width, totalHeight);
+    var tailSources = buildV3TailSources(map);
+    var decoded = permuteImageData(imageData, ctx.createImageData(width, totalHeight), "dec", map);
+    var decoded32 = new Uint32Array(decoded.data.buffer, decoded.data.byteOffset, map.total);
+    var backupStart = (imageHeight + 32) * width;
+    var backupPixels = new Uint32Array(tailSources.length);
+    for (var i = 0; i < tailSources.length; i++) {
+      backupPixels[i] = decoded32[backupStart + i];
+    }
+    for (var j = 0; j < tailSources.length; j++) {
+      decoded32[tailSources[j]] = backupPixels[j];
+    }
+    ctx.putImageData(decoded, 0, 0);
+
+    var output = document.createElement("canvas");
+    output.width = width;
+    output.height = imageHeight;
+    output.getContext("2d", { willReadFrequently: true })
+      .drawImage(work, 0, 32, width, imageHeight, 0, 0, width, imageHeight);
+    return { canvas: output, isV3: true, resized: resized };
+  }
+
   /**
    * 对 canvas 做一次混淆或解混淆，默认返回新的 canvas。
    * @param {HTMLCanvasElement} srcCanvas 源画布
@@ -85,21 +277,8 @@
     }
     var dstCtx = dstCanvas.getContext("2d", { willReadFrequently: true });
     var dstData = dstCtx.createImageData(w, h);
-
-    var n = w * h;
-    var curve = new Uint32Array(n);
-    var cursor = 0;
-    visitCurve(w, h, function (x, y) { curve[cursor++] = x + y * w; });
-
-    // 每次复制完整的 RGBA 四字节，沿用旧版的曲线顺序和黄金比例偏移。
-    var src = new Uint32Array(srcData.data.buffer, srcData.data.byteOffset, n);
-    var dst = new Uint32Array(dstData.data.buffer, dstData.data.byteOffset, n);
-    var offset = Math.round(((Math.sqrt(5) - 1) / 2) * n);
-    if (mode === "dec") offset = n - offset;
-    for (var i = 0, k = offset % n; i < n; i++) {
-      dst[curve[k]] = src[curve[i]];
-      if (++k === n) k = 0;
-    }
+    var map = createPermutationMap(w, h);
+    permuteImageData(srcData, dstData, mode, map);
 
     dstCtx.putImageData(dstData, 0, 0);
     return dstCanvas;
@@ -143,6 +322,9 @@
   global.ImageChaos = {
     gilbertCurve: gilbertCurve,
     transform: transform,
+    transformV3: function (srcCanvas, mode) {
+      return mode === "enc" ? encodeV3(srcCanvas) : decodeV3(srcCanvas);
+    },
     toCanvas: toCanvas,
     MAX_PIXELS: MAX_PIXELS,
     MAX_SIDE: MAX_SIDE

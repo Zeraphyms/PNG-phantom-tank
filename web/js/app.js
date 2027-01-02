@@ -1065,11 +1065,46 @@ document.addEventListener("DOMContentLoaded", () => {
     const inputChaos = document.getElementById("input-chaos-image");
     const chkChaosDownscale = document.getElementById("chk-chaos-downscale");
     const chaosRunBtn = document.getElementById("btn-chaos-run");
+    const btnChaosSettings = document.getElementById("btn-chaos-settings");
+    const chaosSettingsPop = document.getElementById("chaos-settings-pop");
+    const chaosAlgorithmInputs = document.querySelectorAll('input[name="chaos-algorithm"]');
 
     let chaosMode = "dec";
     let chaosFormat = "png";
+    let chaosAlgorithm = "v3";
     let chaosBatchFiles = [];   // 已选文件列表（导入累积，统一批量处理）
     let chaosBatchResults = []; // 多图批量处理结果 {blob, filename, url, name}
+
+    try {
+        chaosAlgorithm = localStorage.getItem("png_web_chaos_algorithm") === "legacy" ? "legacy" : "v3";
+    } catch (e) {}
+    chaosAlgorithmInputs.forEach(input => { input.checked = input.value === chaosAlgorithm; });
+
+    function toggleChaosSettings(open) {
+        const willOpen = (typeof open === "boolean") ? open : chaosSettingsPop.hidden;
+        chaosSettingsPop.hidden = !willOpen;
+        btnChaosSettings.setAttribute("aria-expanded", String(willOpen));
+    }
+
+    btnChaosSettings.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleChaosSettings();
+    });
+    document.getElementById("btn-chaos-settings-close").addEventListener("click", () => toggleChaosSettings(false));
+    chaosSettingsPop.addEventListener("click", e => e.stopPropagation());
+    document.addEventListener("click", (e) => {
+        if (!chaosSettingsPop.hidden && !chaosSettingsPop.contains(e.target) && !btnChaosSettings.contains(e.target)) {
+            toggleChaosSettings(false);
+        }
+    });
+    chaosAlgorithmInputs.forEach(input => input.addEventListener("change", () => {
+        if (!input.checked) return;
+        chaosAlgorithm = input.value;
+        try { localStorage.setItem("png_web_chaos_algorithm", chaosAlgorithm); } catch (e) {}
+    }));
+    document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && !chaosSettingsPop.hidden) toggleChaosSettings(false);
+    });
 
     function canvasPngBlob(canvas) {
         return new Promise((resolve, reject) => {
@@ -1163,7 +1198,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return new Blob([pngBytes], { type: "image/png" });
     }
 
-    async function processChaosFile(file, mode, format, downscale) {
+    async function processChaosFile(file, mode, format, downscale, algorithm) {
         const url = URL.createObjectURL(file);
         let canvas;
         try {
@@ -1176,14 +1211,27 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (!ok) return null;
             }
             canvas = shrink ? ImageChaos.toCanvas(img) : ImageChaos.toCanvas(img, Infinity, Infinity);
-            ImageChaos.transform(canvas, mode, true);
+            const downscaled = canvas.width !== w || canvas.height !== h;
+            let legacyFallback = false;
+            let v3ResizeRecovered = false;
+            if (mode === "dec") {
+                const result = ImageChaos.transformV3(canvas, "dec");
+                canvas = result.canvas;
+                v3ResizeRecovered = result.isV3 && result.resized;
+            } else if (algorithm === "v3") {
+                const result = ImageChaos.transformV3(canvas, "enc");
+                canvas = result.canvas;
+                legacyFallback = !!result.legacyFallback;
+            } else {
+                ImageChaos.transform(canvas, "enc", true);
+            }
             const blob = format === "png"
                 ? await opaqueCanvasToRgbPngBlob(canvas)
                 : await new Promise((resolve, reject) => {
                     canvas.toBlob(b => b ? resolve(b) : reject(new Error("导出结果失败")),
                         `image/${format}`, 1);
                 });
-            return { blob, resized: canvas.width !== w || canvas.height !== h };
+            return { blob, resized: downscaled, legacyFallback, v3ResizeRecovered };
         } finally {
             URL.revokeObjectURL(url);
             if (canvas) canvas.width = 0;
@@ -1286,7 +1334,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const controls = document.querySelectorAll("#page-chaos button, #page-chaos input");
         controls.forEach(el => { el.disabled = true; });
         try {
-            await runChaosBatch(chaosMode, chaosFormat, chkChaosDownscale.checked);
+            await runChaosBatch(chaosMode, chaosFormat, chkChaosDownscale.checked, chaosAlgorithm);
         } finally {
             controls.forEach(el => { el.disabled = false; });
             refreshChaosActionState();
@@ -1296,13 +1344,13 @@ document.addEventListener("DOMContentLoaded", () => {
     refreshChaosActionState();
 
     // 多图批量处理：逐张加载 → 混淆/解混淆 → 打包结果网格
-    async function runChaosBatch(mode, format, downscale) {
+    async function runChaosBatch(mode, format, downscale, algorithm) {
         const label = mode === "enc" ? "混淆" : "解混淆";
         chaosRunBtn.textContent = `⏳ 正在批量${label}中...`;
 
         clearChaosBatchResults();
         const timeBase = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-        let failCount = 0, skipped = 0, resized = 0;
+        let failCount = 0, skipped = 0, resized = 0, legacyFallback = 0, v3ResizeRecovered = 0;
 
         // 串行处理避免多张大图同时解码撑爆内存；每张之间让出主线程刷新进度
         for (let i = 0; i < chaosBatchFiles.length; i++) {
@@ -1310,9 +1358,11 @@ document.addEventListener("DOMContentLoaded", () => {
             chaosRunBtn.textContent = `⏳ 正在${label} (${i + 1}/${chaosBatchFiles.length})...`;
             await new Promise(r => setTimeout(r, 0));
             try {
-                const result = await processChaosFile(file, mode, format, downscale);
+                const result = await processChaosFile(file, mode, format, downscale, algorithm);
                 if (!result) { skipped++; continue; }
                 if (result.resized) resized++;
+                if (result.legacyFallback) legacyFallback++;
+                if (result.v3ResizeRecovered) v3ResizeRecovered++;
                 const { blob } = result;
                 const ext = blob.type === "image/jpeg" ? "jpg" : "png";
                 const baseName = (file.name || "image").replace(/\.[^.]+$/, "");
@@ -1358,6 +1408,9 @@ document.addEventListener("DOMContentLoaded", () => {
         title.textContent = `🌀 ${label}完成（共 ${chaosBatchResults.length} 张）`;
         const formats = new Set(chaosBatchResults.map(r => r.blob.type === "image/jpeg" ? "JPG" : "PNG"));
         const details = [Array.from(formats).join(" / "), resized ? `${resized} 张已缩小` : "原尺寸"];
+        if (mode === "enc" && algorithm === "v3") details.push("V3 容错算法");
+        if (legacyFallback) details.push(`${legacyFallback} 张尺寸过窄，已回退旧算法`);
+        if (v3ResizeRecovered) details.push(`${v3ResizeRecovered} 张经 V3 尺寸适配，细节可能有损`);
         if (skipped) details.push(`已跳过 ${skipped} 张`);
         if (failCount) details.push(`失败 ${failCount} 张`);
         summary.textContent = details.join(" · ");
